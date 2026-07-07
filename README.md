@@ -2,37 +2,170 @@
 
 Pipeline de pré-processamento que constrói uma pseudo-observação 3D de temperatura
 (background do WRF + observações de múltiplas fontes, combinadas por krigagem/OI) para a
-região amazônica, conforme a proposta em `ideia_geral.docx`.
+região amazônica, conforme a proposta em `ideia_geral.docx`. Domínio: Santarém-PA ao
+centro, do Amazonas ao Maranhão, do Equador ao Mato Grosso.
 
-## Como rodar
+Este repositório traz o código (`pseudo_obs/`), a proposta original, os artigos de
+referência e exemplos reais de saída (`pseudo_obs/plot/output/` — HTML interativo e PNGs).
+**Não traz os dados brutos de entrada** (muito grandes para o GitHub — ver "Dados de
+entrada" abaixo para como consegui-los/organizá-los).
+
+## Requisitos
+
+- Python 3.10+ (desenvolvido e testado com 3.13).
+- Dependências em `requirements.txt`:
+
+  ```bash
+  python3 -m venv .venv
+  source .venv/bin/activate
+  pip install -r requirements.txt
+  ```
+
+  Núcleo do pipeline: `numpy`, `pandas`, `xarray`, `netCDF4` (engine do xarray pra abrir
+  `.nc`), `scipy` (interpolação PCHIP + KDTree), `pyproj` (projeções Mercator/geoestacionária),
+  `pykrige` (krigagem ordinária). Gráficos: `matplotlib`, `plotly`.
+  Nenhuma dependência de compilação pesada (não precisa de ESMF/xesmf — uma versão anterior
+  usava, foi substituída por krigagem de verdade). `kaleido` é opcional, só necessário se
+  você quiser exportar as figuras Plotly como PNG estático fora do navegador — nenhum script
+  do pipeline depende dele.
+
+## Dados de entrada
+
+O pipeline **não** busca dados automaticamente — você precisa colocá-los em `data/input/`
+antes de rodar, na estrutura abaixo. Cada arquivo é lido por um módulo específico; os nomes
+exatos dos arquivos GOES/radiossonda/wrfinput ficam centralizados em `pseudo_obs/config.py`
+(mude lá se seus nomes de arquivo forem diferentes).
+
+```
+data/input/
+  wrfinput_d01                                   # saída do WRF real (idealizado ou não)
+  goes/
+    OR_ABI-L2-LVTPF-M6_G16_s..._c....nc            # GOES-16 (GOES-East) - obrigatório
+  radiosonde/
+    2023011100-82022.csv, ...-82026.csv, ...       # radiossondas "fixas" (perfil puro)
+    2023011100-81405.csv                           # radiossonda com deriva (ex.: Cayenne)
+    RS-STM-GPX-2024-01-11-00Z.csv                  # radiossonda de alta resolução (GPS)
+  inmet/
+    2023_dados_INMET.zip                           # estações de superfície INMET
+```
+
+### `wrfinput_d01`
+
+Saída padrão do WRF (`real.exe`/`wrf.exe`), projeção **Mercator** (`MAP_PROJ=3` — outras
+projeções não são suportadas hoje, ver `domain_mask.py`). Variáveis obrigatórias: `XLAT`,
+`XLONG`, `T` (perturbação de temperatura potencial), `P`, `PB` (pressão perturbação/base),
+`ZNU` (eta nos níveis de massa). Atributos globais obrigatórios: `TRUELAT1`, `TRUELAT2`,
+`STAND_LON`, `CEN_LAT`, `CEN_LON`, `DX`, `DY`.
+
+### GOES ABI L2 LVTP (`goes/*.nc`)
+
+Produto "Legacy Vertical Temperature Profile" do GOES-16/17/18/19 (nível 2, canal ABI).
+Variáveis usadas: `LVT(y,x,pressure)` (temperatura, K), `DQF_Overall(y,x)` (controle de
+qualidade — só pixels com `DQF_Overall==0` são usados), `pressure(pressure)` (101 níveis
+fixos), `x(x)`, `y(y)` (ângulos de varredura) e a variável de projeção
+`goes_imager_projection` (com `perspective_point_height`, `semi_major_axis`,
+`semi_minor_axis`, `longitude_of_projection_origin`, `sweep_angle_axis`). **Use GOES-East
+(G16/G19)** para domínios na América do Sul — GOES-West (G18) não cobre a Amazônia com boa
+qualidade (ver "Decisões não óbvias" abaixo). Baixe em
+https://www.star.nesdis.noaa.gov/goesr/ ou via AWS Open Data (`noaa-goes16`/`noaa-goes19`).
+
+### Radiossondas "fixas" (`radiosonde/<AAAAMMDDHH>-<codigo_OMM>.csv`)
+
+Perfil vertical puro, sem lat/lon no arquivo (a posição vem de `station_tables.py`, uma
+tabela com as coordenadas dessas estações espeíficas, obtida do IGRA2/NOAA — se usar outras
+estações, adicione lá). Colunas obrigatórias (nessa ordem, nomes exatos):
+
+```
+pressure_hPa, geopotential height_m, temperature_C, dew point temperature_C,
+ice point temperature_C, relative humidity_%, humidity wrt ice_%, mixing ratio_g/kg,
+wind direction_degree, wind speed_m/s
+```
+
+O prefixo `<AAAAMMDDHH>` do nome do arquivo (ex.: `2023011100`) precisa bater com
+`config.RADIOSONDE_FIXED_GLOB`/os nomes individuais montados em `point_cloud.py` — ajuste
+`config.RADIOSONDE_FIXED_CODES` se trocar as estações.
+
+### Radiossondas com deriva (`radiosonde/2023011100-81405.csv`, `RS-STM-GPX-*.csv`)
+
+Duas variantes suportadas hoje (cada uma com seu próprio parser em
+`load_radiosonde_drift.py`/`point_cloud.py`):
+- **Estilo Cayenne** (perfil clássico + deriva): `time, longitude, latitude, pressure_hPa,
+  geopotential height_m, temperature_C, dew point temperature_C, ice point temperature_C,
+  relative humidity_%, humidity wrt ice_%, mixing ratio_g/kg, wind direction_degree,
+  wind speed_m/s`.
+- **Estilo RS-STM-GPX** (alta taxa de amostragem, GPS, sobe+desce no mesmo arquivo):
+  `Epoch, Temperature, Relative humidity, Dew point, Pressure, Latitude, Longitude,
+  Altitude, Speed, Heading, Climb, XDATA`. Subida/descida são separadas automaticamente
+  pelo pico de altitude (`qc_filter_rs_gpx` + `nanargmax` em `load_radiosonde_drift.py`).
+
+### INMET (`inmet/2023_dados_INMET.zip`)
+
+Zip com 1 CSV por estação automática, baixado direto do
+[portal do INMET](https://bdmep.inmet.gov.br/) (dados horários). Cada CSV tem 8 linhas de
+cabeçalho (`REGIAO`, `UF`, `ESTACAO`, `CODIGO (WMO)`, `LATITUDE`, `LONGITUDE`, `ALTITUDE`,
+`DATA DE FUNDACAO`, separador `;`, decimais com `,`) seguidas da série horária (`Data`,
+`Hora UTC`, pressão, temperatura, umidade, vento etc.). O pipeline filtra por lat/lon do
+cabeçalho (não pelo nome da estação) e pela data/hora-alvo (`config.TARGET_DATE_INMET`,
+`config.TARGET_HOUR_UTC`).
+
+## Como rodar (passo a passo)
 
 ```bash
+# 1. clone e instale as dependencias
+git clone git@github.com:Science-DFix/WRF_WRFDA_ML.git
+cd WRF_WRFDA_ML
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+# 2. coloque os dados brutos em data/input/ (ver secao "Dados de entrada" acima)
+mkdir -p data/input/{goes,radiosonde,inmet}
+# cp /caminho/do/seu/wrfinput_d01        data/input/
+# cp /caminho/do/seu/OR_ABI-L2-LVTPF-*.nc data/input/goes/
+# cp /caminho/das/suas/radiossondas/*.csv data/input/radiosonde/
+# cp /caminho/do/seu/dados_INMET.zip      data/input/inmet/
+
+# 3. rode o pipeline completo (passos 1-6, ~30-60s dependendo da densidade de obs)
 python -m pseudo_obs.run_pipeline
+
+# 4. gere os graficos (cada um le data/output/, gera sua propria saida em
+#    pseudo_obs/plot/output/ - pode rodar so os que interessar)
+python -m pseudo_obs.plot.build_volume
+python -m pseudo_obs.plot.build_locations
+python -m pseudo_obs.plot.build_slices
+python -m pseudo_obs.plot.build_stacked_levels
+python -m pseudo_obs.plot.build_level_comparison 850   # nivel especifico, em hPa
 ```
 
-Roda as 6 etapas do pipeline (abaixo) de ponta a ponta e grava tudo em `data/output/`.
+Saída esperada do passo 3 (exemplo real, com os dados de exemplo usados no desenvolvimento):
 
-Gráficos (rodar depois do pipeline, cada um gera sua própria saída em
-`pseudo_obs/plot/output/`):
-
-```bash
-python -m pseudo_obs.plot.build_volume            # volume 3D translúcido (todos os níveis)
-python -m pseudo_obs.plot.build_locations         # localização 2D dos pontos usados, por fonte
-python -m pseudo_obs.plot.build_slices            # fatias 2D (heatmap), todos os níveis
-python -m pseudo_obs.plot.build_stacked_levels    # níveis empilhados em 3D (estilo artigo), todos os níveis
 ```
+=== Passo 1: construindo a casca ===
+casca: grade (213, 275), 44 niveis eta nativos (pressao real 53 a 1013 hPa, varia por coluna/terreno)
+=== Passo 2: radiossondas fixas ===
+=== Passo 3: radiossondas com deriva ===
+=== Passo 4: GOES LVTP ===
+=== Passo 5: estacoes de superficie INMET ===
+=== Passo 6: interpolacao da temperatura com krigagem (OI) ===
+pseudo_obs_temperature.nc: 44/44 niveis krigados, 27518 pontos usados, variancia media de krigagem = 0.44 K^2
+...
+Pseudo-observacao de temperatura salva em data/output/pseudo_obs_temperature.nc
+```
+
+Se um passo específico falhar (ex.: formato de arquivo diferente do esperado), cada módulo
+pode ser rodado isoladamente para depurar, ex.: `python -m pseudo_obs.load_inmet_surface`
+ou `python -m pseudo_obs.build_casca`.
 
 ## Layout de diretórios
 
 ```
 data/
-  input/            dados brutos (nunca modificados pelo pipeline)
+  input/            dados brutos (nunca modificados pelo pipeline; NAO versionado no git)
     wrfinput_d01        grade/condição inicial real do WRF (Mercator, 275x213, 44 níveis eta)
     goes/               GOES-16 (ABI L2 LVTP) - satélite usado; GOES-18 mantido só de referência
     radiosonde/         radiossondas fixas (8 estações) + com deriva (Cayenne, RS-STM-GPX)
     inmet/              estações de superfície INMET (zip com ~567 estações)
-  output/           saída do pipeline (gerada por run_pipeline.py, pode apagar e regerar)
-    casca_template.nc       grade 3D de referência (lat/lon/pressão) + temperatura de background
+  output/           saída do pipeline (gerada por run_pipeline.py; NAO versionado no git)
+    casca_template.nc       grade 3D de referência (lat/lon/pressão por coluna) + background
     domain_check_report.csv relatório de quais observações caem dentro/fora da casca
     pseudo_obs_temperature.nc  produto final (background + krigagem, ver "Saída final" abaixo)
     radiosonde_fixed/, radiosonde_drift/, goes_lvtp/, inmet_surface/  saídas de QC por fonte
@@ -48,33 +181,89 @@ pseudo_obs/         código do pipeline (1 módulo = 1 responsabilidade)
   point_cloud.py          nuvem de pontos de temperatura (todas as fontes, sem colapsar)
   interpolate_kriging.py  [passo 6] krigagem ordinária (OI) por nível + mistura com background
   run_pipeline.py         orquestra os passos 1-6
-  plot/                   scripts de visualização (ver "Como rodar")
+  plot/                   scripts de visualização (ver "Gráficos" abaixo)
+    output/                 HTML/PNG/PDF gerados - versionado (SAO figuras de autoria propria)
 
 artigo/             PDFs de referência bibliográfica
 ideia_geral.docx     proposta original do projeto
 ```
 
-## As 6 etapas do pipeline
+## As 6 etapas do pipeline, em detalhe
 
-1. **`build_casca`** — grade 3D de referência: lat/lon do `wrfinput_d01` (Mercator real, não
-   aproximação em graus) + os **44 níveis eta (sigma) nativos do WRF** como eixo vertical
-   (não um eixo de pressão emprestado) + temperatura de background do WRF direto nesses
-   níveis (via `T+300` e fórmula de Poisson com `P+PB`, sem interpolação vertical - já está
-   nos níveis certos). Como eta é terreno-seguidor, a pressão de cada nível **varia por
-   coluna** (`pressure_hpa(level, south_north, west_east)`, não um vetor 1D) - o nível mais
-   baixo é sempre a superfície real daquela coluna, nunca uma pressão "abaixo do chão".
-2-5. **`load_radiosonde_fixed`, `load_radiosonde_drift`, `load_goes_lvtp`,
-   `load_inmet_surface`** — geolocalização e controle de qualidade de cada fonte contra a
-   casca (radiossondas fixas via tabela IGRA2, radiossondas com deriva ponto a ponto,
-   GOES via projeção geoestacionária + filtro de qualidade DQF, INMET por lat/lon do
-   cabeçalho). Não fazem interpolação espacial — só validam e organizam.
-6. **`interpolate_kriging`** — reúne a nuvem de pontos de todas as fontes
-   (`point_cloud.py`), atribui cada ponto à coluna (i,j) mais próxima e ao nível eta mais
-   próximo **dentro do perfil de pressão real daquela coluna** (`point_cloud.assign_to_levels`)
-   - pontos cuja pressão fica fora do alcance físico da coluna (abaixo do topo do modelo ou
-   acima da superfície local) são excluídos, não forçados no nível mais próximo disponível.
-   Krига (Ordinary Kriging, `pykrige`) a grade inteira por nível, em coordenadas Mercator
-   (metros).
+Cada etapa é um módulo com uma função `main()` que pode ser rodada isolada
+(`python -m pseudo_obs.<modulo>`) além de ser chamada por `run_pipeline.py`.
+
+### Passo 1 — `build_casca.py`
+
+**Lê**: `wrfinput_d01` (`config.WRFINPUT_PATH`).
+**Calcula**: `pressure_hpa = (P+PB)/100` (hPa) e `temperature_background_K =
+(T+300)*(P_total/100000)^(Rd/Cp)` (fórmula de Poisson), direto nos 44 níveis eta nativos
+(`ZNU`) — sem interpolação vertical, já que o background já nasce nesses níveis.
+**Escreve**: `data/output/casca_template.nc` com `lat`, `lon` (2D, `south_north x
+west_east`), `level` (índice 0-43), `eta` (ZNU, 1D), `pressure_hpa` (3D, varia por coluna —
+terreno-seguidor), `pressure_hpa_mean` (1D, média no domínio, só para rótulos/gráficos) e
+`temperature_background_K` (3D).
+
+### Passos 2-5 — `load_radiosonde_fixed.py`, `load_radiosonde_drift.py`, `load_goes_lvtp.py`, `load_inmet_surface.py`
+
+Cada um lê sua fonte bruta, geolocaliza contra a casca (`domain_mask.DomainProjection`,
+projeção Mercator real — não bounding-box) e escreve um relatório de QC em
+`data/output/<fonte>/`. **Não interpolam** — só validam/organizam. Detalhes por fonte:
+
+- **`load_radiosonde_fixed`**: junta cada perfil com a coordenada da estação
+  (`station_tables.py`), testa contenção na casca, interpola (PCHIP) pro eixo de pressão
+  médio só para o relatório de QC. Estações fora do domínio (ex.: Tabatinga, Cruzeiro do
+  Sul, Rio Branco nos dados de exemplo) ficam marcadas `FORA` e não entram na krigagem.
+- **`load_radiosonde_drift`**: separa subida/descida do RS-STM-GPX pelo pico de altitude;
+  testa cada ponto (não só o lançamento) contra o domínio.
+- **`load_goes_lvtp`**: calcula lat/lon de cada pixel a partir da projeção geoestacionária
+  (`goes_imager_projection`), coloca (nearest-neighbor) cada coluna da casca com o pixel
+  de boa qualidade (`DQF_Overall==0`) mais próximo, dentro de uma tolerância
+  (`config.GOES_COLLOCATION_MAX_DIST_GRIDPTS`). Isso é um diagnóstico à parte — a nuvem de
+  pontos real que alimenta a krigagem (passo 6) usa `point_cloud.from_goes`, que lê o
+  arquivo bruto direto.
+- **`load_inmet_surface`**: abre o zip sem extrair tudo, lê só o cabeçalho (8 linhas) de
+  cada estação pra testar contenção por lat/lon (não por nome/UF), e só descompacta de
+  verdade as que caem dentro do domínio.
+
+### Passo 6 — `interpolate_kriging.py` (com `point_cloud.py`)
+
+1. `point_cloud.build_point_cloud` monta uma nuvem de pontos `(lat, lon, pressure_hpa,
+   temperature_K, source)` juntando as 4 fontes (cada radiossonda com deriva contribui um
+   ponto por nível/registro — não colapsa num perfil só).
+2. Descarta pontos fora do domínio horizontal (`domain_mask`) e, pra cada ponto restante,
+   `point_cloud.assign_to_levels` acha a coluna (i,j) mais próxima da grade, pega o **perfil
+   de pressão real daquela coluna** (não um eixo global) e só aceita o ponto se a pressão
+   dele estiver dentro do alcance físico local (entre o topo do modelo e a superfície real
+   ali) — fora disso, o ponto é **excluído**, nunca forçado no nível mais próximo
+   disponível.
+3. Pra cada um dos 44 níveis com pontos suficientes (`config.KRIGING_MIN_POINTS`), agrupa
+   pontos quase duplicados na mesma célula da grade (evita matriz mal-condicionada),
+   ajusta um variograma (`config.KRIGING_VARIOGRAM_MODEL`, exponencial) e krига
+   (`pykrige.OrdinaryKriging`, backend `"C"`, janela móvel de
+   `config.KRIGING_N_CLOSEST_POINTS` pontos) a grade inteira em coordenadas Mercator
+   (metros — `domain_mask.grid_axes()`).
+4. Mistura o resultado da krigagem com o background pela confiança
+   (`1 - variância/patamar_do_variograma`) — ver "Saída final" abaixo.
+
+**Escreve**: `data/output/pseudo_obs_temperature.nc`.
+
+## Gráficos (`pseudo_obs/plot/`)
+
+Todos leem `data/output/` (rode o pipeline antes) e escrevem em `pseudo_obs/plot/output/`
+— já incluído neste repositório como exemplo real do que o pipeline produz.
+
+| Script | O que mostra | Saída |
+|---|---|---|
+| `build_volume.py` | Volume 3D translúcido (`go.Volume`) do campo final, todos os 44 níveis | `volume_3d.html` |
+| `build_locations.py` | Onde cada fonte entrou (2D), um painel por fonte (radiossonda fixa, deriva subida/descida, GOES, INMET) | `localizacao_pontos.html` |
+| `build_slices.py` | Fatias 2D (heatmap) nível a nível, cobrindo os 44 níveis inteiros, 3 por figura | `fatias_niveis.html` |
+| `build_stacked_levels.py` | Níveis empilhados em perspectiva 3D (matplotlib, estilo figura de artigo), 3 por figura, todos os 44 níveis | `niveis_empilhados/*.png` + `niveis_empilhados.pdf` |
+| `build_level_comparison.py <hPa>` | Background vs. pseudo-obs vs. diferença, num nível específico (CLI) | `comparacao_<hPa>hpa.png` |
+
+Paleta compartilhada em `pseudo_obs/plot/palette.py`: diverging azul→branco→laranja, branco
+sempre ancorado em 0°C (`palette.symmetric_range`), usada em todos os gráficos de
+temperatura.
 
 ### Saída final: `pseudo_obs_temperature.nc`
 
@@ -83,6 +272,7 @@ ideia_geral.docx     proposta original do projeto
 - `temperature_analysis_K` — **produto final**: mistura ponderada
   `peso*kriged + (1-peso)*background`, onde `peso = 1 - variância/patamar_do_variograma`
   (tende ao background longe de observação, como um incremento de assimilação de verdade).
+- `pressure_hpa` (3D, por coluna), `pressure_hpa_mean` (1D, referência/rótulo).
 - `kriging_variance`, `confidence_weight`, `n_obs_used`, `level_kriged` — diagnósticos por
   nível.
 

@@ -7,8 +7,8 @@ data/input/
 # reproduzivel a partir do codigo + dos dados de entrada.
 data/output/
 
-# Saida dos scripts de plot - gerada por `python -m pseudo_obs.plot.*`.
-pseudo_obs/plot/output/
+# pseudo_obs/plot/output/ (HTML/PNG/PDF dos graficos) e versionado de proposito -
+# sao figuras de autoria propria, nao dado bruto/reprodutivel por acaso.
 
 # Python
 __pycache__/

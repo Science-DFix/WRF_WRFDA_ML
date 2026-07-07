@@ -1,0 +1,19 @@
+# Dependencias do pipeline pseudo_obs (testado com Python 3.13).
+# Instalar com: pip install -r requirements.txt
+
+# --- nucleo do pipeline (leitura de dados, geometria, interpolacao) ---
+numpy==2.3.3
+pandas==2.3.3
+xarray==2025.6.1
+netCDF4==1.7.2        # engine que o xarray usa pra abrir .nc (wrfinput_d01, GOES)
+scipy==1.16.3          # PchipInterpolator (met_utils) e cKDTree (load_goes_lvtp)
+pyproj==3.7.2           # projecao Mercator do WRF e geoestacionaria do GOES
+pykrige==1.7.3          # krigagem ordinaria (interpolate_kriging.py)
+
+# --- graficos (pseudo_obs/plot/) ---
+matplotlib==3.10.8      # build_stacked_levels.py, build_level_comparison.py
+plotly==6.8.0           # build_volume.py, build_slices.py, build_locations.py
+
+# --- opcional, so p/ quem quiser exportar as figuras Plotly como PNG estatico ---
+# (nenhum script do pipeline chama isso - so util pra depuracao manual)
+# kaleido
