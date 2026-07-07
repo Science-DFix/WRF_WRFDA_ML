@@ -9,6 +9,10 @@ netCDF4==1.7.2        # engine que o xarray usa pra abrir .nc (wrfinput_d01, GOE
 scipy==1.16.3          # PchipInterpolator (met_utils) e cKDTree (load_goes_lvtp)
 pyproj==3.7.2           # projecao Mercator do WRF e geoestacionaria do GOES
 pykrige==1.7.3          # krigagem ordinaria (interpolate_kriging.py)
+wrf-python==1.4.2       # diagnosticos validados (tk, uvmet) em build_casca.py -
+                        # instalar via conda, nao pip: `conda install -c conda-forge wrf-python`
+                        # (pip tenta compilar do fonte e falha em Python 3.13; o conda-forge
+                        # tem build pre-compilado)
 
 # --- graficos (pseudo_obs/plot/) ---
 matplotlib==3.10.8      # build_stacked_levels.py, build_level_comparison.py

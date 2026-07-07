@@ -19,13 +19,17 @@ entrada" abaixo para como consegui-los/organizá-los).
   python3 -m venv .venv
   source .venv/bin/activate
   pip install -r requirements.txt
+  conda install -c conda-forge wrf-python   # ver nota abaixo - nao instala por pip
   ```
 
   Núcleo do pipeline: `numpy`, `pandas`, `xarray`, `netCDF4` (engine do xarray pra abrir
   `.nc`), `scipy` (interpolação PCHIP + KDTree), `pyproj` (projeções Mercator/geoestacionária),
-  `pykrige` (krigagem ordinária). Gráficos: `matplotlib`, `plotly`.
-  Nenhuma dependência de compilação pesada (não precisa de ESMF/xesmf — uma versão anterior
-  usava, foi substituída por krigagem de verdade). `kaleido` é opcional, só necessário se
+  `pykrige` (krigagem ordinária), `wrf-python` (diagnósticos `tk`/`uvmet` - temperatura e
+  vento validados, usados em `build_casca.py`). Gráficos: `matplotlib`, `plotly`.
+  `wrf-python` precisa ser instalado via **conda-forge**, não `pip` (o pip tenta compilar
+  do fonte e falha em Python 3.13 - o conda-forge tem build pré-compilado). Nenhuma outra
+  dependência de compilação pesada (não precisa de ESMF/xesmf — uma versão anterior usava,
+  foi substituída por krigagem de verdade). `kaleido` é opcional, só necessário se
   você quiser exportar as figuras Plotly como PNG estático fora do navegador — nenhum script
   do pipeline depende dele.
 
@@ -196,13 +200,16 @@ Cada etapa é um módulo com uma função `main()` que pode ser rodada isolada
 ### Passo 1 — `build_casca.py`
 
 **Lê**: `wrfinput_d01` (`config.WRFINPUT_PATH`).
-**Calcula**: `pressure_hpa = (P+PB)/100` (hPa) e `temperature_background_K =
-(T+300)*(P_total/100000)^(Rd/Cp)` (fórmula de Poisson), direto nos 44 níveis eta nativos
-(`ZNU`) — sem interpolação vertical, já que o background já nasce nesses níveis.
+**Calcula**: `pressure_hpa` e `temperature_background_K` via diagnósticos `wrf-python`
+(`"pressure"` e `"tk"`), direto nos 44 níveis eta nativos (`ZNU`) — sem interpolação
+vertical, já que o background já nasce nesses níveis. Também extrai o vento (`"uvmet"`,
+já destaggerado pros pontos de massa e rotacionado pra coordenadas terrestres) e calcula
+`wind_angle_deg` por nível (ângulo da média **vetorial** do vento no domínio) - usado pela
+krigagem anisotrópica no passo 6.
 **Escreve**: `data/output/casca_template.nc` com `lat`, `lon` (2D, `south_north x
 west_east`), `level` (índice 0-43), `eta` (ZNU, 1D), `pressure_hpa` (3D, varia por coluna —
-terreno-seguidor), `pressure_hpa_mean` (1D, média no domínio, só para rótulos/gráficos) e
-`temperature_background_K` (3D).
+terreno-seguidor), `pressure_hpa_mean` (1D, média no domínio, só para rótulos/gráficos),
+`temperature_background_K` (3D) e `wind_angle_deg` (1D).
 
 ### Passos 2-5 — `load_radiosonde_fixed.py`, `load_radiosonde_drift.py`, `load_goes_lvtp.py`, `load_inmet_surface.py`
 
@@ -242,7 +249,10 @@ projeção Mercator real — não bounding-box) e escreve um relatório de QC em
    ajusta um variograma (`config.KRIGING_VARIOGRAM_MODEL`, exponencial) e krига
    (`pykrige.OrdinaryKriging`, backend `"C"`, janela móvel de
    `config.KRIGING_N_CLOSEST_POINTS` pontos) a grade inteira em coordenadas Mercator
-   (metros — `domain_mask.grid_axes()`).
+   (metros — `domain_mask.grid_axes()`), de forma **anisotrópica**: a correlação é
+   alongada na direção do vento do background daquele nível (`casca["wind_angle_deg"]`,
+   `config.KRIGING_ANISOTROPY_SCALING`) em vez de igual em todas as direções — ver
+   "Decisões não óbvias" abaixo.
 4. Mistura o resultado da krigagem com o background pela confiança
    (`1 - variância/patamar_do_variograma`) — ver "Saída final" abaixo.
 
@@ -310,6 +320,8 @@ temperatura.
   `peso*kriged + (1-peso)*background`, onde `peso = 1 - variância/patamar_do_variograma`
   (tende ao background longe de observação, como um incremento de assimilação de verdade).
 - `pressure_hpa` (3D, por coluna), `pressure_hpa_mean` (1D, referência/rótulo).
+- `wind_angle_deg` (1D) — ângulo do vento (background) usado como `anisotropy_angle` na
+  krigagem daquele nível.
 - `kriging_variance`, `confidence_weight`, `n_obs_used`, `level_kriged` — diagnósticos por
   nível.
 
@@ -340,6 +352,33 @@ temperatura.
 - **Agrupamento de pontos por célula antes de krigar** (`interpolate_kriging._dedupe_by_cell`):
   pontos quase duplicados (ex.: pixel GOES bem em cima de uma estação) deixam a matriz de
   krigagem mal-condicionada ("singular matrix").
+- **Krigagem anisotrópica, dependente do vento** (`KRIGING_ANISOTROPY_SCALING`, branch
+  `reduz-olho-de-boi`): mesmo com a mistura por confiança, ainda sobrava um resíduo de
+  "olho de boi" circular perto de fontes muito densas e isoladas (o RS-STM-GPX em
+  Santarém, com milhares de leituras de um único voo). Causa: krigagem isotrópica dá peso
+  igual em todas as direções, mas uma anomalia atmosférica real se estende na direção do
+  vento, não em círculo. Corrigido esticando a correlação ao longo do vento do background:
+  `pykrige.OrdinaryKriging(..., anisotropy_scaling=4.0, anisotropy_angle=wind_angle_deg[nível])`.
+  A convenção de ângulo do pykrige foi conferida na fonte
+  (`pykrige.core._adjust_for_anisotropy`) e validada com um teste sintético antes de usar:
+  `anisotropy_angle` é o ângulo em graus, **anti-horário a partir do Leste/+X**, do eixo de
+  **maior** correlação (`anisotropy_scaling > 1` alonga esse eixo; `1.0` = isotrópico).
+  `wind_angle_deg` vem da média **vetorial** do vento (`U`,`V` médios no domínio, por
+  nível, depois `atan2`) - nunca da média direta dos ângulos, que dá resultado errado pra
+  grandezas circulares. Testado com `anisotropy_scaling` de 1 a 8: em 2.0 o efeito era
+  visualmente sutil demais na escala de cores do domínio inteiro; em 8.0 ficava exagerado;
+  4.0 deixa a mancha visivelmente alongada (não mais um pico simétrico) sem parecer
+  artificial, sem piorar a taxa de sucesso da krigagem (continua 44/44 níveis).
+- **Temperatura e vento via `wrf-python`, não fórmulas manuais** (mesma branch): `tk`
+  (temperatura real) e `uvmet` (vento U/V já destaggerado dos pontos staggered pra pontos
+  de massa, e rotacionado pra coordenadas terrestres - correto independente da projeção do
+  domínio) substituíram o cálculo manual (`theta=T+300`, Poisson) em `build_casca.py`.
+  Conferido numericamente antes de trocar: `tk` bate com o cálculo manual a menos de
+  3×10⁻⁵ K de diferença (arredondamento de ponto flutuante) - a fórmula manual já estava
+  certa, mas `wrf-python` é a fonte validada, e de quebra já entrega o vento destaggerado
+  que a krigagem anisotrópica precisa (sem ter que fazer isso na mão). Instalar via
+  `conda install -c conda-forge wrf-python`, não `pip install` (o pip tenta compilar do
+  fonte e falha em Python 3.13; o conda-forge tem build pré-compilado).
 - **Paleta de temperatura**: diverging azul→branco→laranja, branco sempre ancorado em 0°C
   (`pseudo_obs/plot/palette.py`), não uma paleta sequencial — deixa claro onde fica o
   congelamento e separa frio de quente à primeira vista.

@@ -9,29 +9,50 @@ o nivel eta mais baixo e sempre a superficie real daquela coluna, nunca uma
 pressao "abaixo do chao" - ao contrario do que acontecia antes usando os
 niveis fixos do produto GOES (ex.: 1100 hPa, que nao existe em coluna nenhuma
 do dominio, ja que a pressao de superficie maxima aqui e ~1013 hPa).
+
+Temperatura, pressao e vento vem de diagnosticos validados do wrf-python
+("tk", "pressure", "uvmet") em vez de formulas manuais - "tk" foi conferido
+contra o calculo manual (theta=T+300, Poisson com P+PB) e bateu a menos de
+3e-5 K de diferenca, so arredondamento. "uvmet" da o vento ja destaggerado
+pros pontos de massa e rotacionado pra coordenadas terrestres (correto
+independente da projecao do dominio) - usado por interpolate_kriging.py pra
+krigagem anisotropica (correlacao alongada na direcao do vento).
 """
 
+import netCDF4
 import numpy as np
+import wrf
 import xarray as xr
 
 from pseudo_obs import config
 
-RD_CP = 287.0 / 1004.5  # R_d/Cp_d, usado na formula de Poisson (theta -> T)
-
 
 def compute_wrf_fields(wrfinput_path):
-    """Pressao real (hPa) e temperatura real (K) nos niveis eta nativos do WRF,
-    a partir de T (perturbacao de temperatura potencial), P e PB:
-    theta = T + 300, T_real = theta*(P/P0)^(Rd/Cp)."""
+    """Pressao (hPa), temperatura (K) e vento U/V (m/s, rotacionado pra terra)
+    nos niveis eta nativos do WRF, via diagnosticos do wrf-python."""
     ds = xr.open_dataset(wrfinput_path)
-    theta = ds["T"][0].values + 300.0  # (bottom_top, south_north, west_east)
-    pressure_pa = (ds["P"][0] + ds["PB"][0]).values
     eta = ds["ZNU"][0].values  # eta nos niveis de massa (bottom_top,)
     ds.close()
 
-    pressure_hpa = pressure_pa / 100.0
-    temperature_k = theta * (pressure_pa / 100000.0) ** RD_CP
-    return pressure_hpa, temperature_k, eta
+    ncfile = netCDF4.Dataset(wrfinput_path)
+    pressure_hpa = wrf.getvar(ncfile, "pressure").values  # (bottom_top, south_north, west_east)
+    temperature_k = wrf.getvar(ncfile, "tk").values
+    uvmet = wrf.getvar(ncfile, "uvmet").values  # (u_v=2, bottom_top, south_north, west_east)
+    ncfile.close()
+
+    wind_u, wind_v = uvmet[0], uvmet[1]
+    return pressure_hpa, temperature_k, eta, wind_u, wind_v
+
+
+def compute_wind_angle_deg(wind_u, wind_v):
+    """Angulo (graus, anti-horario a partir do Leste/+X) da media VETORIAL do
+    vento no dominio, por nivel - usado como anisotropy_angle na krigagem
+    (pykrige.core._adjust_for_anisotropy: convencao confirmada empiricamente,
+    ver interpolate_kriging.py). Media vetorial (u,v primeiro, angulo depois)
+    evita o erro classico de tirar media de grandezas circulares direto."""
+    u_mean = wind_u.mean(axis=(1, 2))
+    v_mean = wind_v.mean(axis=(1, 2))
+    return np.degrees(np.arctan2(v_mean, u_mean))
 
 
 def build_casca(wrfinput_path=config.WRFINPUT_PATH):
@@ -41,16 +62,17 @@ def build_casca(wrfinput_path=config.WRFINPUT_PATH):
     attrs = ds.attrs
     ds.close()
 
-    pressure_hpa, temperature_background_k, eta = compute_wrf_fields(wrfinput_path)
+    pressure_hpa, temperature_background_k, eta, wind_u, wind_v = compute_wrf_fields(wrfinput_path)
     n_levels = pressure_hpa.shape[0]
     pressure_hpa_mean = pressure_hpa.mean(axis=(1, 2))
+    wind_angle_deg = compute_wind_angle_deg(wind_u, wind_v)
 
     casca = xr.Dataset(
         data_vars={
             "pressure_hpa": (
                 ("level", "south_north", "west_east"), pressure_hpa,
-                {"units": "hPa", "description": "Pressao real (P+PB) por coluna - "
-                                                 "varia com o terreno, nao e um eixo global"},
+                {"units": "hPa", "description": "Pressao real (wrf-python 'pressure') por "
+                                                 "coluna - varia com o terreno, nao e um eixo global"},
             ),
             "pressure_hpa_mean": (
                 ("level",), pressure_hpa_mean,
@@ -60,8 +82,15 @@ def build_casca(wrfinput_path=config.WRFINPUT_PATH):
             ),
             "temperature_background_K": (
                 ("level", "south_north", "west_east"), temperature_background_k,
-                {"units": "K", "description": "Temperatura real do WRF (T+300, Poisson "
-                                               "com P+PB), diretamente nos niveis eta nativos"},
+                {"units": "K", "description": "Temperatura real do WRF (wrf-python 'tk'), "
+                                               "diretamente nos niveis eta nativos"},
+            ),
+            "wind_angle_deg": (
+                ("level",), wind_angle_deg,
+                {"units": "degrees", "description": "Angulo da media vetorial do vento "
+                                                     "(wrf-python 'uvmet') no dominio, por nivel - "
+                                                     "graus anti-horario a partir do Leste (+X). "
+                                                     "Usado como anisotropy_angle na krigagem."},
             ),
         },
         coords={
@@ -105,6 +134,8 @@ def main():
     print(f"grade horizontal: {casca['lat'].shape}")
     print(f"faixa real de pressao no dominio: {p.min():.1f} a {p.max():.1f} hPa "
           f"(varia por coluna/terreno, nao e um eixo global)")
+    print(f"angulo do vento medio por nivel (graus, 0=Leste): "
+          f"{np.round(casca['wind_angle_deg'].values[::8], 1)}")
 
 
 if __name__ == "__main__":

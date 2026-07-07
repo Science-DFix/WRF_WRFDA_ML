@@ -45,7 +45,7 @@ def _dedupe_by_cell(x_pts, y_pts, temp_pts, cell_size):
     return sum_x / counts, sum_y / counts, sum_t / counts
 
 
-def krige_level(lat_pts, lon_pts, temp_pts, dp, grid_x, grid_y):
+def krige_level(lat_pts, lon_pts, temp_pts, dp, grid_x, grid_y, anisotropy_angle=0.0):
     x_pts, y_pts = dp.to_projected_xy(lat_pts, lon_pts)
     x_pts, y_pts, temp_pts = _dedupe_by_cell(x_pts, y_pts, temp_pts, cell_size=dp.dx)
     if len(x_pts) < config.KRIGING_MIN_POINTS:
@@ -56,6 +56,8 @@ def krige_level(lat_pts, lon_pts, temp_pts, dp, grid_x, grid_y):
     ok = OrdinaryKriging(
         x_pts, y_pts, temp_pts,
         variogram_model=config.KRIGING_VARIOGRAM_MODEL,
+        anisotropy_scaling=config.KRIGING_ANISOTROPY_SCALING,
+        anisotropy_angle=anisotropy_angle,
         verbose=False, enable_plotting=False,
     )
     z, variance = ok.execute(
@@ -83,7 +85,8 @@ def krige_level(lat_pts, lon_pts, temp_pts, dp, grid_x, grid_y):
     return z, variance, sill_total
 
 
-def interpolate_temperature(cloud, dp, casca_lat, casca_lon, n_levels, background):
+def interpolate_temperature(cloud, dp, casca_lat, casca_lon, n_levels, background,
+                             wind_angle_deg=None):
     ny, nx = casca_lat.shape
 
     temperature_kriged = np.full((n_levels, ny, nx), np.nan, dtype=np.float32)
@@ -113,8 +116,11 @@ def interpolate_temperature(cloud, dp, casca_lat, casca_lon, n_levels, backgroun
         lon_pts = cloud["lon"].values[sel]
         temp_pts = cloud["temperature_K"].values[sel]
 
+        angle = float(wind_angle_deg[lv]) if wind_angle_deg is not None else 0.0
         try:
-            z, variance, sill_total = krige_level(lat_pts, lon_pts, temp_pts, dp, grid_x, grid_y)
+            z, variance, sill_total = krige_level(
+                lat_pts, lon_pts, temp_pts, dp, grid_x, grid_y, anisotropy_angle=angle
+            )
         except Exception as exc:
             print(f"  aviso: krigagem falhou no nivel eta {lv} ({exc}); "
                   "mantendo so o background nesse nivel")
@@ -151,6 +157,7 @@ def build_pseudo_obs(dp=None):
     pressure_hpa_3d = casca["pressure_hpa"].values
     pressure_hpa_mean = casca["pressure_hpa_mean"].values
     temperature_background_k = casca["temperature_background_K"].values
+    wind_angle_deg = casca["wind_angle_deg"].values
     casca.close()
 
     n_levels = pressure_hpa_3d.shape[0]
@@ -161,7 +168,8 @@ def build_pseudo_obs(dp=None):
     cloud = point_cloud.build_point_cloud(dp, casca_lat, casca_lon, pressure_hpa_3d)
     (temperature_kriged, temperature_analysis, kriging_variance,
      confidence_weight, n_obs_used, level_kriged) = interpolate_temperature(
-        cloud, dp, casca_lat, casca_lon, n_levels, temperature_background_k
+        cloud, dp, casca_lat, casca_lon, n_levels, temperature_background_k,
+        wind_angle_deg=wind_angle_deg,
     )
 
     out = xr.Dataset(
@@ -196,6 +204,11 @@ def build_pseudo_obs(dp=None):
                 "description": "Media da pressao no dominio, so para referencia/rotulagem - "
                                 "a pressao real varia por coluna, ver pressure_hpa",
             }),
+            "wind_angle_deg": ("level", wind_angle_deg, {
+                "units": "degrees",
+                "description": "Angulo do vento medio (uvmet) usado como anisotropy_angle "
+                                "na krigagem desse nivel - graus anti-horario a partir do Leste",
+            }),
             "lat": (("south_north", "west_east"), casca_lat),
             "lon": (("south_north", "west_east"), casca_lon),
         },
@@ -206,9 +219,10 @@ def build_pseudo_obs(dp=None):
                             "krigagem crua, sem mistura, mantida para diagnostico. Niveis sao "
                             "os eta nativos do WRF (nao um eixo de pressao emprestado).",
             "n_points_total": len(cloud),
-            "interpolation_method": "ordinary_kriging_confidence_blend",
+            "interpolation_method": "anisotropic_ordinary_kriging_confidence_blend",
             "variogram_model": config.KRIGING_VARIOGRAM_MODEL,
             "min_points_per_level": config.KRIGING_MIN_POINTS,
+            "anisotropy_scaling": config.KRIGING_ANISOTROPY_SCALING,
         },
     )
 

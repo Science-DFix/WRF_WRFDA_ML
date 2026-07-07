@@ -56,3 +56,13 @@ KRIGING_MIN_POINTS = 4
 # computacional previsivel mesmo quando uma fonte densa (GOES) traz centenas de
 # pontos por nivel, e evita sistemas mal-condicionados por excesso de pontos.
 KRIGING_N_CLOSEST_POINTS = 30
+
+# Krigagem ANISOTROPICA: correlacao alongada na direcao do vento (background,
+# ver build_casca.wind_angle_deg) em vez de igual em todas as direcoes -
+# ataca o efeito "olho de boi" circular ao redor de estacoes isoladas.
+# Convencao do pykrige (conferida empiricamente lendo
+# pykrige.core._adjust_for_anisotropy e testando com dados sinteticos):
+# anisotropy_angle e o angulo (graus, anti-horario a partir do Leste/+X) do
+# eixo de MAIOR correlacao; anisotropy_scaling > 1 alonga esse eixo (1.0 =
+# isotropico, igual a antes).
+KRIGING_ANISOTROPY_SCALING = 4.0
