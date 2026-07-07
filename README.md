@@ -248,6 +248,43 @@ projeção Mercator real — não bounding-box) e escreve um relatório de QC em
 
 **Escreve**: `data/output/pseudo_obs_temperature.nc`.
 
+### Como as radiossondas com deriva são tratadas (movimento de verdade, não 1 coluna fixa)
+
+Uma radiossonda comum (fixa) fica associada a **1 único par lat/lon** (a posição da estação
+em terra) — todos os níveis do perfil compartilham essa mesma coordenada horizontal, o que
+faz sentido porque a estação não se move. Uma radiossonda **com deriva** (Cayenne,
+RS-STM-GPX) é diferente: o balão sobe (e no caso do RS-STM-GPX, desce também) carregado
+pelo vento, e cada nível/registro do perfil tem seu **próprio** lat/lon, medido por GPS —
+em subidas até a estratosfera não é raro o balão se deslocar dezenas de km da posição de
+lançamento.
+
+O pipeline preserva esse deslocamento em vez de simplificar pra 1 coluna:
+
+- `point_cloud.from_radiosonde_drift()` lê `latitude`/`longitude` (Cayenne) ou
+  `Latitude`/`Longitude` (RS-STM-GPX) **linha a linha** direto do CSV bruto — cada leitura
+  de temperatura vira um ponto independente `(lat, lon, pressão, temperatura)` com a sua
+  própria posição real, nunca a posição de lançamento repetida pra todos os níveis.
+- `point_cloud.assign_to_levels()` (passo 6) processa cada ponto pela **sua própria**
+  coordenada: acha a coluna (i,j) da grade mais próxima *daquele ponto especificamente* e
+  testa a pressão contra o perfil físico *daquela coluna* — então, conforme o balão deriva,
+  pontos de um mesmo voo podem cair em colunas horizontais bem diferentes da casca (e até
+  serem excluídos individualmente, se a deriva levar o balão pra fora do domínio ou pra uma
+  pressão fora do alcance da coluna local naquele ponto).
+- A krigagem (passo 6, item 3) então enxerga os pontos de uma sondagem com deriva
+  espalhados pelas colunas da grade que eles realmente atravessaram, em vez de todos
+  empilhados artificialmente numa única coluna vertical.
+- A separação subida/descida do RS-STM-GPX (`qc_filter_rs_gpx` + pico de altitude em
+  `load_radiosonde_drift.py`) é só uma organização para o relatório de QC da fase 2 — não
+  afeta o passo 6, onde cada registro (subida ou descida) já entra como seu próprio ponto
+  de qualquer forma.
+- Contraste: `point_cloud.from_radiosonde_fixed()` faz o oposto de propósito — repete a
+  mesma lat/lon da tabela `station_tables.py` pra todos os níveis daquele perfil, porque ali
+  sim a posição é fixa.
+
+Isso é visível no gráfico `build_locations.py` (painéis "Radiossonda deriva — subida" e
+"— descida" em `localizacao_pontos.html`): os pontos formam um rastro espalhado no espaço,
+não um ponto único repetido.
+
 ## Gráficos (`pseudo_obs/plot/`)
 
 Todos leem `data/output/` (rode o pipeline antes) e escrevem em `pseudo_obs/plot/output/`
