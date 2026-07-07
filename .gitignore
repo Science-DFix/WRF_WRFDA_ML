@@ -1,0 +1,19 @@
+# Dados brutos de entrada - grandes demais pro git (wrfinput_d01 e os .nc do
+# GOES passam do limite de 100MB do GitHub) e nao sao codigo. Ver README.md
+# para a estrutura esperada em data/input/.
+data/input/
+
+# Saida do pipeline - gerada por `python -m pseudo_obs.run_pipeline`,
+# reproduzivel a partir do codigo + dos dados de entrada.
+data/output/
+
+# Saida dos scripts de plot - gerada por `python -m pseudo_obs.plot.*`.
+pseudo_obs/plot/output/
+
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Metadado do WSL (Windows) em arquivos baixados via navegador
+*:Zone.Identifier
