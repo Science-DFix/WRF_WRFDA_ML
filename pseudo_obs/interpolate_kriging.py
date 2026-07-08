@@ -19,6 +19,13 @@ um efeito "olho de boi"/bolha em volta de estacoes isoladas - exatamente o
 artefato que o projeto inteiro queria evitar do 3DVAR. Com a mistura, o
 resultado tende ao background (fisicamente coerente) conforme a confianca cai,
 que e como um incremento de assimilacao de verdade se comporta.
+
+config.USE_MODEL_BACKGROUND liga/desliga essa mistura. Desligado (modo de
+teste/diagnostico), temperature_analysis_K vira a krigagem pura das
+observacoes - nenhum valor do modelo entra em lugar nenhum - e niveis que nao
+tiverem observacao suficiente pra krigar ficam de fora (NaN) em vez de cair no
+background. Serve pra enxergar, sem "photoshop" do modelo, onde a cobertura
+real de observacoes sustenta a analise sozinha.
 """
 
 import numpy as np
@@ -90,7 +97,12 @@ def interpolate_temperature(cloud, dp, casca_lat, casca_lon, n_levels, backgroun
     ny, nx = casca_lat.shape
 
     temperature_kriged = np.full((n_levels, ny, nx), np.nan, dtype=np.float32)
-    temperature_analysis = background.copy().astype(np.float32)
+    if config.USE_MODEL_BACKGROUND:
+        temperature_analysis = background.copy().astype(np.float32)
+    else:
+        # Modo de teste: sem background nenhum entrando na analise - fica NaN
+        # onde a krigagem nao rodar (ver "continue"/"except" abaixo).
+        temperature_analysis = np.full((n_levels, ny, nx), np.nan, dtype=np.float32)
     kriging_variance = np.full((n_levels, ny, nx), np.nan, dtype=np.float32)
     confidence_weight = np.zeros((n_levels, ny, nx), dtype=np.float32)
     n_obs_used = np.zeros(n_levels, dtype=int)
@@ -122,8 +134,8 @@ def interpolate_temperature(cloud, dp, casca_lat, casca_lon, n_levels, backgroun
                 lat_pts, lon_pts, temp_pts, dp, grid_x, grid_y, anisotropy_angle=angle
             )
         except Exception as exc:
-            print(f"  aviso: krigagem falhou no nivel eta {lv} ({exc}); "
-                  "mantendo so o background nesse nivel")
+            fallback = "mantendo so o background" if config.USE_MODEL_BACKGROUND else "nivel fica sem dado (NaN)"
+            print(f"  aviso: krigagem falhou no nivel eta {lv} ({exc}); {fallback} nesse nivel")
             continue
 
         # confianca: 1 perto da observacao (variancia baixa), 0 no patamar do
@@ -131,16 +143,25 @@ def interpolate_temperature(cloud, dp, casca_lat, casca_lon, n_levels, backgroun
         # o resultado deve tender ao background, nao a essa extrapolacao).
         weight = np.clip(1.0 - variance / sill_total, 0.0, 1.0) if sill_total > 0 else np.ones_like(variance)
 
-        # celulas sem background (niveis "de preenchimento" da casca, acima da
-        # pressao de superficie real do WRF em qualquer coluna): nao ha o que
-        # misturar, usa a krigagem pura ali em vez de propagar NaN.
-        bg_lv = background[lv]
-        no_background = np.isnan(bg_lv)
-        weight = np.where(no_background, 1.0, weight)
-        bg_lv_safe = np.where(no_background, 0.0, bg_lv)
+        if config.USE_MODEL_BACKGROUND:
+            # celulas sem background (niveis "de preenchimento" da casca, acima da
+            # pressao de superficie real do WRF em qualquer coluna): nao ha o que
+            # misturar, usa a krigagem pura ali em vez de propagar NaN.
+            bg_lv = background[lv]
+            no_background = np.isnan(bg_lv)
+            weight = np.where(no_background, 1.0, weight)
+            bg_lv_safe = np.where(no_background, 0.0, bg_lv)
+            temperature_analysis[lv] = weight * z + (1.0 - weight) * bg_lv_safe
+        else:
+            # Modo de teste: krigagem pura, nenhum valor do modelo entra aqui -
+            # e mascara (NaN) onde a confianca e desprezivel, senao a krigagem
+            # preencheria a grade inteira mesmo sem observacao nenhuma por perto
+            # (o variograma exponencial nunca zera a confianca de verdade).
+            temperature_analysis[lv] = np.where(
+                weight > config.MIN_CONFIDENCE_NO_BACKGROUND, z, np.nan
+            )
 
         temperature_kriged[lv] = z
-        temperature_analysis[lv] = weight * z + (1.0 - weight) * bg_lv_safe
         kriging_variance[lv] = variance
         confidence_weight[lv] = weight
         level_kriged[lv] = True
@@ -213,16 +234,28 @@ def build_pseudo_obs(dp=None):
             "lon": (("south_north", "west_east"), casca_lon),
         },
         attrs={
-            "description": "Pseudo-observacao de temperatura: temperature_analysis_K e o "
-                            "produto final (background WRF + krigagem por nivel, misturados "
-                            "pela confianca 1-variancia/patamar); temperature_kriged_K e a "
-                            "krigagem crua, sem mistura, mantida para diagnostico. Niveis sao "
-                            "os eta nativos do WRF (nao um eixo de pressao emprestado).",
+            "description": (
+                "Pseudo-observacao de temperatura: temperature_analysis_K e o produto "
+                "final (background WRF + krigagem por nivel, misturados pela confianca "
+                "1-variancia/patamar); temperature_kriged_K e a krigagem crua, sem "
+                "mistura, mantida para diagnostico. Niveis sao os eta nativos do WRF "
+                "(nao um eixo de pressao emprestado)."
+                if config.USE_MODEL_BACKGROUND else
+                "Pseudo-observacao de temperatura (MODO DE TESTE, use_model_background=False): "
+                "temperature_analysis_K e a krigagem PURA das observacoes, sem nenhum valor "
+                "do modelo - niveis sem observacao suficiente ficam NaN. "
+                "temperature_background_K ainda esta aqui so para comparacao/diagnostico, "
+                "nao entra na analise. Niveis sao os eta nativos do WRF."
+            ),
             "n_points_total": len(cloud),
-            "interpolation_method": "anisotropic_ordinary_kriging_confidence_blend",
+            "interpolation_method": (
+                "anisotropic_ordinary_kriging_confidence_blend" if config.USE_MODEL_BACKGROUND
+                else "anisotropic_ordinary_kriging_pure_no_background"
+            ),
             "variogram_model": config.KRIGING_VARIOGRAM_MODEL,
             "min_points_per_level": config.KRIGING_MIN_POINTS,
             "anisotropy_scaling": config.KRIGING_ANISOTROPY_SCALING,
+            "use_model_background": int(config.USE_MODEL_BACKGROUND),
         },
     )
 
@@ -235,12 +268,14 @@ def main():
     out, out_path = build_pseudo_obs()
     kriged = out["level_kriged"].values
     n_levels_kriged = int(kriged.sum())
-    print(f"pseudo_obs_temperature.nc salvo em {out_path}")
+    modo = "normal (com background)" if config.USE_MODEL_BACKGROUND else "TESTE (so observacoes, sem background)"
+    print(f"pseudo_obs_temperature.nc salvo em {out_path} - modo: {modo}")
     print(f"{n_levels_kriged}/{len(out['level'])} niveis krigados com sucesso")
+    sem_fallback = "sem dado (NaN)" if not config.USE_MODEL_BACKGROUND else "so background (poucos pontos ou falha numerica)"
     for lv, p, n, ok in zip(out["level"].values, out["pressure_hpa_mean"].values,
                             out["n_obs_used"].values, kriged):
         if n > 0:
-            marca = "krigado" if ok else "so background (poucos pontos ou falha numerica)"
+            marca = "krigado" if ok else sem_fallback
             print(f"  nivel {lv} (~{p:.1f} hPa media): {n} pontos - {marca}")
 
 

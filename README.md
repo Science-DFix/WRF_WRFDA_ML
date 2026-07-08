@@ -319,6 +319,8 @@ temperatura.
 - `temperature_analysis_K` — **produto final**: mistura ponderada
   `peso*kriged + (1-peso)*background`, onde `peso = 1 - variância/patamar_do_variograma`
   (tende ao background longe de observação, como um incremento de assimilação de verdade).
+  Com `config.USE_MODEL_BACKGROUND=False` (modo de teste, ver "Decisões não óbvias"), vira
+  a krigagem pura das observações, com NaN onde não há cobertura suficiente.
 - `pressure_hpa` (3D, por coluna), `pressure_hpa_mean` (1D, referência/rótulo).
 - `wind_angle_deg` (1D) — ângulo do vento (background) usado como `anisotropy_angle` na
   krigagem daquele nível.
@@ -382,6 +384,21 @@ temperatura.
 - **Paleta de temperatura**: diverging azul→branco→laranja, branco sempre ancorado em 0°C
   (`pseudo_obs/plot/palette.py`), não uma paleta sequencial — deixa claro onde fica o
   congelamento e separa frio de quente à primeira vista.
+- **`config.USE_MODEL_BACKGROUND` (modo de teste/diagnóstico, branch `reduz-olho-de-boi`)**:
+  liga/desliga o uso do background do WRF como rede de segurança da análise. Desligado,
+  `temperature_analysis_K` vira a krigagem **pura** das observações - nenhum valor do
+  modelo entra em lugar nenhum. Serve pra enxergar, sem "photoshop" do modelo, onde a
+  cobertura real de observações de fato sustenta a análise sozinha (bom pra avaliar se a
+  densidade de estações é suficiente antes de confiar na mistura). Achado ao testar: a
+  krigagem nunca "para" de verdade longe de observações (o variograma exponencial só se
+  aproxima do patamar assintoticamente, nunca zera a confiança de fato) - sem um corte, o
+  modo de teste preencheria a grade inteira mesmo sem observação nenhuma por perto, o que
+  contraria o propósito do modo. Corrigido mascarando (NaN) células com
+  `confidence_weight <= config.MIN_CONFIDENCE_NO_BACKGROUND` (0.05). Resultado na
+  superfície (nível mais escasso de observação): ~32% da grade fica sem dado, contra
+  ~0.4-1% nos níveis médios/altos (700-200 hPa, com cobertura densa de radiossonda+GOES) -
+  gradiente que confirma que a análise é mais confiável em altitude do que perto do chão
+  neste domínio.
 
 ## Próximo passo em aberto
 

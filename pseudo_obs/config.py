@@ -66,3 +66,23 @@ KRIGING_N_CLOSEST_POINTS = 30
 # eixo de MAIOR correlacao; anisotropy_scaling > 1 alonga esse eixo (1.0 =
 # isotropico, igual a antes).
 KRIGING_ANISOTROPY_SCALING = 4.0
+
+# Liga/desliga o uso do background do WRF como "rede de seguranca" da analise.
+# True (default, comportamento normal): temperature_analysis_K = mistura por
+# confianca entre krigagem e background - onde nao ha observacao por perto, o
+# resultado tende ao campo do modelo.
+# False (modo de teste/diagnostico): temperature_analysis_K = krigagem PURA das
+# observacoes, sem nenhum valor do modelo entrando na mistura - niveis que nao
+# krigaram (poucos pontos ou falha numerica) ficam de fora (NaN) em vez de cair
+# no background. Serve pra ver, sem "photoshop" do modelo, onde a cobertura real
+# de observacoes e de fato suficiente.
+USE_MODEL_BACKGROUND = True
+
+# So usado quando USE_MODEL_BACKGROUND=False: krigagem nunca "para" de verdade
+# longe de observacoes (o variograma exponencial so se aproxima do patamar
+# assintoticamente, nunca zera a confianca de fato) - sem um corte, a krigagem
+# pura preencheria a grade inteira mesmo onde nao ha observacao nenhuma por
+# perto, o que contraria o proposito do modo de teste. Celulas com
+# confidence_weight <= este limiar viram NaN (sem dado) em vez de mostrar essa
+# extrapolacao vazia.
+MIN_CONFIDENCE_NO_BACKGROUND = 0.05
