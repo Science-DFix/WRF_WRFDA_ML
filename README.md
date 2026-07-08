@@ -312,6 +312,17 @@ Paleta compartilhada em `pseudo_obs/plot/palette.py`: diverging azul→branco→
 sempre ancorado em 0°C (`palette.symmetric_range`), usada em todos os gráficos de
 temperatura.
 
+**`com_background/` vs. `sem_background/`** (branch `reduz-olho-de-boi`): os exemplos
+incluídos no repo estão duplicados nessas duas subpastas, geradas rodando o pipeline com
+`config.USE_MODEL_BACKGROUND = True` e `= False` respectivamente (ver "Decisões não
+óbvias"). `build_volume.py` e `build_stacked_levels.py` **não têm versão em
+`sem_background/`** - ambos quebram com NaN espalhado pela grade (não só em níveis
+inteiros): `go.Volume` do Plotly não renderiza com qualquer NaN parcial, e o
+`matplotlib.colors.Normalize` de `build_stacked_levels.py` quebra quando `vmin`/`vmax` de
+um nível saem NaN (nível inteiro sem nenhuma célula confiável). Corrigir isso é possível
+mas não trivial (precisaria mascarar/recortar a malha antes de plotar) - fora do escopo
+desse teste pontual.
+
 ### Saída final: `pseudo_obs_temperature.nc`
 
 - `temperature_background_K` — background puro do WRF.
